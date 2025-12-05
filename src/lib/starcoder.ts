@@ -1,4 +1,4 @@
-import { pipeline, env } from '@xenova/transformers';
+import { pipeline, env } from '@huggingface/transformers';
 import ora from 'ora';
 import type { GitChanges, StagedFile } from '../utils/git.js';
 import { ProjectAnalyzer, ProjectInfo } from './project-analyzer.js';
@@ -12,35 +12,35 @@ export interface CommitMessage {
   description: string;
 }
 
-// Curated list of supported models for code generation
+// Curated list of supported models for text generation
+// Only publicly accessible models from Hugging Face
 export const SUPPORTED_MODELS = {
+  // Qwen2.5 Coder - good balance of quality and speed
+  'qwen-coder-small': {
+    id: 'onnx-community/Qwen2.5-Coder-0.5B-Instruct',
+    name: 'Qwen2.5 Coder 0.5B',
+    description: 'Best quality - specialized for code understanding',
+    size: '~1GB',
+    recommended: true,
+    isChat: true,
+  },
+  // Larger model (requires external tensors support)
+  'qwen-coder': {
+    id: 'onnx-community/Qwen2.5-Coder-1.5B-Instruct',
+    name: 'Qwen2.5 Coder 1.5B',
+    description: 'Larger model, may not work on all systems',
+    size: '~3GB',
+    recommended: false,
+    isChat: true,
+  },
+  // Fast fallback model (uses pattern-based descriptions)
   'codegen-350m': {
     id: 'Xenova/codegen-350M-mono',
     name: 'CodeGen 350M',
-    description: 'Fast, lightweight model for code generation',
+    description: 'Fast, uses pattern-based descriptions',
     size: '~700MB',
-    recommended: true,
-  },
-  'codegen-2b': {
-    id: 'Xenova/codegen-2B-mono',
-    name: 'CodeGen 2B',
-    description: 'Larger model with better code understanding',
-    size: '~4GB',
     recommended: false,
-  },
-  'starcoder-1b': {
-    id: 'Xenova/starcoderbase-1b',
-    name: 'StarCoder 1B',
-    description: 'StarCoder base model, good balance of speed and quality',
-    size: '~2GB',
-    recommended: false,
-  },
-  'tiny-starcoder': {
-    id: 'Xenova/tiny_starcoder_py',
-    name: 'Tiny StarCoder',
-    description: 'Very fast, Python-focused model',
-    size: '~300MB',
-    recommended: false,
+    isChat: false,
   },
 } as const;
 
@@ -86,20 +86,22 @@ export interface StarCoderConfig {
 }
 
 const DEFAULT_CONFIG: StarCoderConfig = {
-  model: SUPPORTED_MODELS['codegen-350m'].id,
+  model: SUPPORTED_MODELS['qwen-coder-small'].id,
   device: 'auto',
-  maxTokens: 100,
-  temperature: 0.3,
+  maxTokens: 150,
+  temperature: 0.7,
 };
 
 // Files/directories to ignore in analysis
 const IGNORE_PATTERNS = [
-  /\.cache\//,
-  /node_modules\//,
-  /\.git\//,
-  /dist\//,
-  /build\//,
-  /\.onnx$/,
+  /[\\/]\.cache[\\/]/,        // .cache directories anywhere
+  /^\.cache[\\/]/,            // .cache at root
+  /[\\/]node_modules[\\/]/,
+  /^node_modules[\\/]/,
+  /[\\/]\.git[\\/]/,
+  /[\\/]dist[\\/]/,
+  /[\\/]build[\\/]/,
+  /\.onnx$/i,                 // ONNX model files
   /package-lock\.json$/,
   /yarn\.lock$/,
   /pnpm-lock\.yaml$/,
@@ -188,7 +190,14 @@ export class StarCoderService {
     if (cachedGenerator && cachedModelName === this.config.model) {
       this.generator = cachedGenerator;
       this.modelLoaded = true;
-      console.log('🤖 Using cached model');
+      // Get friendly model name
+      const modelKey = Object.entries(SUPPORTED_MODELS).find(
+        ([_, m]) => m.id === this.config.model
+      )?.[0];
+      const modelName = modelKey
+        ? SUPPORTED_MODELS[modelKey as SupportedModelKey].name
+        : this.config.model;
+      console.log(`🤖 Using cached model: ${modelName}`);
       return;
     }
 
@@ -214,9 +223,8 @@ export class StarCoderService {
         },
       };
 
-      if (this.config.device === 'gpu') {
-        pipelineOptions.device = 'webgpu';
-      }
+      // Note: WebGPU is only available in browsers, not Node.js
+      // For Node.js, we use CPU by default
 
       this.generator = await pipeline('text-generation', this.config.model, pipelineOptions);
 
@@ -225,7 +233,14 @@ export class StarCoderService {
       cachedModelName = this.config.model;
 
       this.modelLoaded = true;
-      spinner.succeed(`Model loaded`);
+      // Get friendly model name
+      const modelKey = Object.entries(SUPPORTED_MODELS).find(
+        ([_, m]) => m.id === this.config.model
+      )?.[0];
+      const modelName = modelKey
+        ? SUPPORTED_MODELS[modelKey as SupportedModelKey].name
+        : this.config.model;
+      spinner.succeed(`Model loaded: ${modelName}`);
     } catch (error) {
       spinner.fail('Error loading model');
       throw error;
@@ -254,13 +269,13 @@ export class StarCoderService {
       // Analyze the diff to understand what changed
       const analysis = this.analyzeDiff(filteredChanges);
 
-      spinner.text = 'Generating commit message...';
+      spinner.text = 'Generating commit message with AI...';
 
-      // Generate title based on analysis
+      // Generate title based on pattern analysis (fast, reliable)
       const title = this.generateTitle(analysis, filteredChanges, projectInfo);
 
-      // Generate detailed description
-      const description = this.generateDescription(analysis, filteredChanges, projectInfo);
+      // Generate description using AI model
+      const description = await this.generateAIDescription(analysis, filteredChanges, projectInfo);
 
       spinner.succeed('Message generated');
 
@@ -269,6 +284,386 @@ export class StarCoderService {
       spinner.fail('Error generating message');
       throw error;
     }
+  }
+
+  /**
+   * Generate description using the AI model
+   */
+  private async generateAIDescription(
+    analysis: DiffAnalysis,
+    changes: GitChanges,
+    projectInfo: ProjectInfo
+  ): Promise<string> {
+    // Check if model is an instruction-following model
+    const modelKey = Object.entries(SUPPORTED_MODELS).find(
+      ([_, m]) => m.id === this.config.model
+    )?.[0] as SupportedModelKey | undefined;
+
+    const isChat = modelKey ? SUPPORTED_MODELS[modelKey].isChat : false;
+
+    // For non-instruction models (like codegen), always use pattern-based
+    if (!isChat) {
+      return this.generateDescription(analysis, changes, projectInfo);
+    }
+
+    // Build context for the prompt - categorize files by status
+    const addedFiles = changes.staged.filter(f => f.status === 'added').map(f => f.file.split('/').pop());
+    const modifiedFiles = changes.staged.filter(f => f.status === 'modified').map(f => f.file.split('/').pop());
+    const deletedFiles = changes.staged.filter(f => f.status === 'deleted').map(f => f.file.split('/').pop());
+
+    // Build file changes summary
+    const fileChanges: string[] = [];
+    if (addedFiles.length > 0) {
+      fileChanges.push(`Added: ${addedFiles.join(', ')}`);
+    }
+    if (modifiedFiles.length > 0) {
+      fileChanges.push(`Modified: ${modifiedFiles.join(', ')}`);
+    }
+    if (deletedFiles.length > 0) {
+      fileChanges.push(`Deleted: ${deletedFiles.join(', ')}`);
+    }
+    const filesSummary = fileChanges.join('\n');
+
+    // Build a natural description of code changes
+    const changeDetails: string[] = [];
+    if (analysis.mixins.length > 0) {
+      changeDetails.push(`new SCSS mixins: ${analysis.mixins.join(', ')}`);
+    }
+    if (analysis.classes.length > 0) {
+      changeDetails.push(`new classes: ${analysis.classes.join(', ')}`);
+    }
+    if (analysis.functions.length > 0) {
+      changeDetails.push(`new functions: ${analysis.functions.slice(0, 3).join(', ')}`);
+    }
+    if (analysis.components.length > 0) {
+      changeDetails.push(`new components: ${analysis.components.join(', ')}`);
+    }
+    const codeChanges = changeDetails.length > 0
+      ? `\nCode changes: ${changeDetails.join('; ')}`
+      : '';
+
+    // Create appropriate prompt based on model type
+    let prompt: string;
+    const isQwenCoder = this.config.model.toLowerCase().includes('qwen');
+
+    // Get actual code snippet from the diff for context
+    const codeSnippet = this.getCodeSnippet(changes.diff, 500);
+
+    if (isQwenCoder) {
+      // Qwen2.5 Coder uses ChatML format and understands code very well
+      prompt = `<|im_start|>system
+You are a helpful assistant that writes concise git commit descriptions.<|im_end|>
+<|im_start|>user
+Write a brief git commit description (1-2 sentences) for these changes:
+
+${filesSummary}
+${codeChanges}
+
+Code diff:
+\`\`\`
+${codeSnippet}
+\`\`\`
+
+Be specific about what was changed and why. Do not include generic phrases.<|im_end|>
+<|im_start|>assistant
+`;
+    } else if (isChat) {
+      // Generic chat format
+      prompt = `Describe this code change in one sentence:
+${filesSummary}
+Description:`;
+    } else {
+      // Code-completion style prompt
+      const context = this.buildPromptContext(analysis, changes, projectInfo);
+      prompt = `// Git commit message for ${projectInfo.mainLanguage} project
+// Changes: ${context.replace(/\n/g, ', ')}
+// Description: `;
+    }
+
+    try {
+      // Use the AI model to generate
+      const result = await this.generator(prompt, {
+        max_new_tokens: isQwenCoder ? 120 : 60,
+        temperature: 0.7,
+        do_sample: true,
+        top_p: 0.9,
+        repetition_penalty: 1.1,
+      });
+
+      // Extract generated text
+      let generated = result[0]?.generated_text || '';
+
+      // For chat models, extract the completion
+      if (isQwenCoder || isChat) {
+        // Extract based on model type
+        if (isQwenCoder) {
+          // Qwen with @huggingface/transformers: special tokens are stripped
+          // Output looks like: "system\nYou are...\nuser\n...\nassistant\n..."
+          // Extract after the last "assistant\n" marker
+          const markerWithTokens = '<|im_start|>assistant';
+          const markerPlain = '\nassistant\n';
+
+          let idx = generated.lastIndexOf(markerWithTokens);
+          if (idx !== -1) {
+            generated = generated.slice(idx + markerWithTokens.length);
+          } else {
+            idx = generated.lastIndexOf(markerPlain);
+            if (idx !== -1) {
+              generated = generated.slice(idx + markerPlain.length);
+            } else if (generated.startsWith(prompt)) {
+              generated = generated.slice(prompt.length);
+            }
+          }
+          // Remove leading newline
+          generated = generated.replace(/^\n/, '');
+          // Stop at end token or next turn
+          generated = generated.split('<|im_end|>')[0] || generated;
+          generated = generated.split('<|im_start|>')[0] || generated;
+          generated = generated.split('\nuser\n')[0] || generated;
+          generated = generated.split('\nsystem\n')[0] || generated;
+          // Remove any remaining special tokens
+          generated = generated.replace(/<\|[^|]+\|>/g, '');
+        } else if (generated.startsWith(prompt)) {
+          generated = generated.slice(prompt.length);
+        }
+
+        // Clean up - take first meaningful paragraph
+        generated = generated.split('\n\n')[0] || generated;
+        generated = generated.split('```')[0] || generated;
+      } else {
+        // Remove the prompt from the output
+        if (generated.startsWith(prompt)) {
+          generated = generated.slice(prompt.length);
+        }
+        generated = generated.split('\n')[0] || '';
+        generated = generated.split('//')[0] || '';
+      }
+
+      generated = generated.trim();
+
+      // Clean up common issues
+      // Remove leading/trailing quotes
+      generated = generated.replace(/^["']+|["']+$/g, '');
+
+      // Remove emojis and special characters
+      generated = generated.replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}•°¬­®∞©π★✨🔥🚀]+/gu, '');
+
+      // Remove markdown formatting
+      generated = generated.replace(/^\*+\s*/, '').replace(/\s*\*+$/, '');
+      generated = generated.replace(/^#+\s*/, '');
+      generated = generated.replace(/##[^#]*$/g, ''); // Remove trailing markdown headers
+
+      // Remove trailing quotes and garbage
+      generated = generated.replace(/["']+\s*$/g, '');
+      generated = generated.replace(/\s+/g, ' '); // Normalize whitespace
+
+      generated = generated.trim();
+
+      // Truncate to first 2-3 sentences before validation
+      if (generated.length > 200) {
+        // Find sentence boundary (period, question mark, or exclamation)
+        let cutoff = 200;
+        for (let i = 199; i > 50; i--) {
+          if (['.', '!', '?'].includes(generated[i]!) && generated[i + 1] === ' ') {
+            cutoff = i + 1;
+            break;
+          }
+        }
+        // If no sentence boundary found, find word boundary
+        if (cutoff === 200) {
+          const lastSpace = generated.slice(0, 200).lastIndexOf(' ');
+          if (lastSpace > 100) {
+            cutoff = lastSpace;
+          }
+        }
+        generated = generated.slice(0, cutoff).trim();
+      }
+
+      // Clean up placeholders and garbage
+      generated = generated.replace(/\s*-\s*\([^)]*\)\s*/g, ' '); // Remove "(Briefly describe...)" etc
+      generated = generated.replace(/#\w+/g, ''); // Remove hashtags
+      generated = generated.replace(/`[^`]+`/g, (match: string) => match.replace(/\./g, '_')); // Protect dots inside backticks
+      generated = generated.replace(/\s+/g, ' ').trim();
+
+      // Find the first complete sentence (ends with period followed by space or end of string)
+      // Look for period followed by space and capital letter, or period at end
+      const sentenceEndMatch = generated.match(/^.+?\.\s+[A-Z]/);
+      if (sentenceEndMatch && sentenceEndMatch[0].length >= 25) {
+        // Keep up to the period
+        generated = generated.slice(0, sentenceEndMatch[0].length - 2).trim();
+      } else if (generated.length > 150) {
+        // If long without clear sentence break, truncate at a reasonable point
+        const lastPeriod = generated.lastIndexOf('. ');
+        if (lastPeriod > 50) {
+          generated = generated.slice(0, lastPeriod + 1);
+        }
+      }
+
+      // Restore dots in backticks
+      generated = generated.replace(/_/g, '.');
+
+      // Remove incomplete fragments at the end
+      generated = generated.replace(/\s+(This|That|It|The|And|Or|But)\s*$/i, '');
+      generated = generated.replace(/[,;:]\s*$/, '.');
+
+      // Validate output - reject code patterns and meta-text
+      const looksLikeCode = /\{[^}]+\}|\([^)]*\)\s*[{=>]|;\s*$|^(const|let|var|function|import|export)\s/.test(generated);
+      const tooShort = generated.length < 15;
+      const hasGarbage = /^[~#*|]+/.test(generated) ||
+                         generated.includes('http') ||
+                         generated.includes('Xenova') ||
+                         /^[^\w\s]/.test(generated);
+      // Detect when model repeats the instruction or generates meta-text
+      const isMetaText = /\b(task|instruction|commit description|following change|summarize|briefly)\b/i.test(generated) ||
+                         /\[.*\]/.test(generated);
+      // Detect hallucinations - mentions files/actions that don't match reality
+      const mentionsWrongFiles = /README|\.env|typo|bug|fix/i.test(generated) &&
+                                 !changes.staged.some(f => /README|\.env/i.test(f.file));
+      const mentionsRename = /renamed?/i.test(generated) &&
+                             !changes.staged.some(f => f.status === 'renamed');
+      // Detect when model says "improvements" or "updated" for deleted files
+      const deletedFileNames = changes.staged
+        .filter(f => f.status === 'deleted')
+        .map(f => f.file.split('/').pop()?.replace(/\.[^.]+$/, '').toLowerCase() || '');
+      const mentionsDeletedAsUpdated = deletedFileNames.some(name =>
+        name && generated.toLowerCase().includes(name) &&
+        /\b(improv|updat|chang|modif|enhanc|add)\w*\b/i.test(generated)
+      );
+
+      // If AI output looks bad or hallucinates, use pattern-based
+      if (looksLikeCode || tooShort || hasGarbage || isMetaText || mentionsWrongFiles || mentionsRename || mentionsDeletedAsUpdated) {
+        return this.generateDescription(analysis, changes, projectInfo);
+      }
+
+      // Capitalize first letter
+      if (generated.length > 0) {
+        generated = generated.charAt(0).toUpperCase() + generated.slice(1);
+      }
+
+      // Ensure it ends with a period
+      if (generated.length > 0 && !generated.endsWith('.') && !generated.endsWith('!')) {
+        generated += '.';
+      }
+
+      // Append technical details
+      const technicalDetails = this.getTechnicalDetails(analysis, changes);
+      if (technicalDetails) {
+        generated += '\n\n' + technicalDetails;
+      }
+
+      return generated;
+    } catch {
+      // Fall back to pattern-based description on error
+      return this.generateDescription(analysis, changes, projectInfo);
+    }
+  }
+
+  /**
+   * Extract a meaningful code snippet from the diff
+   */
+  private getCodeSnippet(diff: string, maxLength: number): string {
+    // Extract only the added/modified lines (starting with +)
+    const lines = diff.split('\n');
+    const relevantLines: string[] = [];
+
+    for (const line of lines) {
+      // Skip diff headers and metadata
+      if (line.startsWith('diff --git') ||
+          line.startsWith('index ') ||
+          line.startsWith('---') ||
+          line.startsWith('+++') ||
+          line.startsWith('@@')) {
+        continue;
+      }
+
+      // Include added lines (remove the + prefix)
+      if (line.startsWith('+') && !line.startsWith('+++')) {
+        relevantLines.push(line.slice(1));
+      }
+    }
+
+    // Join and truncate
+    let snippet = relevantLines.join('\n').trim();
+    if (snippet.length > maxLength) {
+      snippet = snippet.slice(0, maxLength) + '\n... (truncated)';
+    }
+
+    return snippet || '(no code changes detected)';
+  }
+
+  /**
+   * Build context string for AI prompt
+   */
+  private buildPromptContext(
+    analysis: DiffAnalysis,
+    changes: GitChanges,
+    projectInfo: ProjectInfo
+  ): string {
+    const lines: string[] = [];
+
+    // Project info
+    if (projectInfo.framework) {
+      lines.push(`Project: ${projectInfo.framework} ${projectInfo.mainLanguage}`);
+    } else if (projectInfo.mainLanguage !== 'Unknown') {
+      lines.push(`Language: ${projectInfo.mainLanguage}`);
+    }
+
+    // Files changed
+    const fileNames = changes.staged.map(f => f.file.split('/').pop()).join(', ');
+    lines.push(`Files: ${fileNames}`);
+
+    // What was added/modified
+    if (analysis.classes.length > 0) {
+      lines.push(`New classes: ${analysis.classes.join(', ')}`);
+    }
+    if (analysis.functions.length > 0) {
+      lines.push(`New functions: ${analysis.functions.slice(0, 5).join(', ')}`);
+    }
+    if (analysis.mixins.length > 0) {
+      lines.push(`New mixins: ${analysis.mixins.join(', ')}`);
+    }
+    if (analysis.components.length > 0) {
+      lines.push(`New components: ${analysis.components.join(', ')}`);
+    }
+
+    // Stats
+    lines.push(`Changes: +${analysis.addedLines} -${analysis.removedLines} lines`);
+
+    return lines.join('\n');
+  }
+
+  /**
+   * Get technical details for the description footer
+   */
+  private getTechnicalDetails(analysis: DiffAnalysis, changes: GitChanges): string {
+    const details: string[] = [];
+
+    if (analysis.mixins.length > 0) {
+      details.push(`New mixins: ${analysis.mixins.join(', ')}`);
+    }
+    if (analysis.mixinIncludes.length > 0) {
+      const uniqueIncludes = [...new Set(analysis.mixinIncludes)];
+      details.push(`Applied mixins: ${uniqueIncludes.join(', ')}`);
+    }
+    if (analysis.classes.length > 0) {
+      details.push(`Classes: ${analysis.classes.join(', ')}`);
+    }
+    if (analysis.interfaces.length > 0) {
+      details.push(`Interfaces: ${analysis.interfaces.join(', ')}`);
+    }
+
+    // File summary
+    const added = changes.staged.filter(f => f.status === 'added').map(f => f.file.split('/').pop());
+    const modified = changes.staged.filter(f => f.status === 'modified').map(f => f.file.split('/').pop());
+
+    if (added.length > 0) {
+      details.push(`Added: ${added.join(', ')}`);
+    }
+    if (modified.length > 0) {
+      details.push(`Modified: ${modified.join(', ')}`);
+    }
+
+    return details.join('\n');
   }
 
   private filterIgnoredFiles(changes: GitChanges): GitChanges {
