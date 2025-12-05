@@ -3,6 +3,7 @@ import { dirname, join } from 'path';
 
 export interface ChangelogEntry {
   date: string;
+  time?: string;
   title: string;
   description?: string;
   hash?: string;
@@ -63,8 +64,9 @@ export class ChangelogService {
   private formatEntry(entry: ChangelogEntry): string {
     const lines: string[] = [];
 
-    // Format: ### [title] - YYYY-MM-DD
-    lines.push(`### ${entry.title} - ${entry.date}`);
+    // Format: ### [title] - YYYY-MM-DD HH:MM
+    const timestamp = entry.time ? `${entry.date} ${entry.time}` : entry.date;
+    lines.push(`### ${entry.title} - ${timestamp}`);
     lines.push('');
 
     if (entry.description) {

@@ -134,8 +134,10 @@ export async function commitCommand(options: CommitOptions): Promise<void> {
       const changelogDir = typeof options.changelog === 'string' ? options.changelog : undefined;
       const changelog = new ChangelogService({ outputDir: changelogDir });
 
+      const now = new Date();
       changelog.addEntry({
-        date: new Date().toISOString().split('T')[0]!,
+        date: now.toISOString().split('T')[0]!,
+        time: now.toTimeString().slice(0, 5), // HH:MM
         title: finalMessage.title,
         description: finalMessage.description,
         hash: commitHash,
@@ -238,6 +240,15 @@ async function handleUserInteraction(
       const git = new GitService();
       const changes = await git.getStagedChanges();
       const newMessage = await starcoder.generateCommitMessage(changes);
+
+      // Show the new message
+      console.log(chalk.cyan('\nGenerated commit message:'));
+      console.log(chalk.bold.yellow(`\n  ${newMessage.title}`));
+      if (newMessage.description) {
+        console.log(chalk.dim(`\n  ${newMessage.description.split('\n').join('\n  ')}`));
+      }
+      console.log('');
+
       return handleUserInteraction(newMessage, options, starcoder);
     case 'cancel':
       return null;
