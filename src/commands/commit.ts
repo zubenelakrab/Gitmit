@@ -1,7 +1,7 @@
 import chalk from 'chalk';
 import { confirm, editor, select, checkbox } from '@inquirer/prompts';
 import { GitService, UnstagedChanges } from '../utils/git.js';
-import { StarCoderService, CommitMessage, StarCoderConfig } from '../lib/starcoder.js';
+import { StarCoderService, CommitMessage, StarCoderConfig, resolveModelId } from '../lib/starcoder.js';
 import { ChangelogService } from '../lib/changelog.js';
 import { loadConfig } from './config.js';
 
@@ -12,6 +12,7 @@ export interface CommitOptions {
   device?: 'cpu' | 'gpu' | 'auto';
   all?: boolean;
   changelog?: boolean | string;
+  model?: string;
 }
 
 export async function commitCommand(options: CommitOptions): Promise<void> {
@@ -22,6 +23,13 @@ export async function commitCommand(options: CommitOptions): Promise<void> {
   const starcoderConfig: Partial<StarCoderConfig> = {
     device: options.device || savedConfig.device || 'auto',
   };
+
+  // Resolve model from CLI option, saved config, or default
+  if (options.model) {
+    starcoderConfig.model = resolveModelId(options.model);
+  } else if (savedConfig.model) {
+    starcoderConfig.model = resolveModelId(savedConfig.model);
+  }
 
   const starcoder = new StarCoderService(starcoderConfig);
 

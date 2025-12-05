@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+### feat(lib): update files - 2025-12-05
+
+
+**Added: CHANGELOG.md**
+
+**Modified: changelog.ts**
+
+_Commit: 71f70f26db3d60e789b967745d64216b1bfe2857_
+
 ### feat(src): add 2 classes - 2025-12-05
 
 - Implement ChangelogService, StarCoderService classes to support new features.

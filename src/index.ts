@@ -21,6 +21,7 @@ program
   .option('-e, --edit', 'Open editor to modify the generated message')
   .option('-d, --dry-run', 'Show generated message without committing')
   .option('-c, --changelog [dir]', 'Update CHANGELOG.md (optionally specify directory)')
+  .option('-m, --model <model>', 'AI model to use (run "gitmit models" to see options)')
   .option('--cpu', 'Force CPU inference')
   .option('--gpu', 'Force GPU inference (WebGPU)')
   .action(async (options) => {
@@ -35,6 +36,7 @@ program
       edit: options.edit,
       dryRun: options.dryRun,
       changelog: options.changelog,
+      model: options.model,
       device,
     });
   });
