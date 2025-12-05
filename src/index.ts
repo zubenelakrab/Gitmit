@@ -4,6 +4,7 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import { commitCommand } from './commands/commit.js';
 import { configCommand } from './commands/config.js';
+import { listSupportedModels } from './lib/starcoder.js';
 
 const program = new Command();
 
@@ -19,6 +20,7 @@ program
   .option('-y, --yes', 'Skip confirmation and commit directly')
   .option('-e, --edit', 'Open editor to modify the generated message')
   .option('-d, --dry-run', 'Show generated message without committing')
+  .option('-c, --changelog [dir]', 'Update CHANGELOG.md (optionally specify directory)')
   .option('--cpu', 'Force CPU inference')
   .option('--gpu', 'Force GPU inference (WebGPU)')
   .action(async (options) => {
@@ -32,6 +34,7 @@ program
       yes: options.yes,
       edit: options.edit,
       dryRun: options.dryRun,
+      changelog: options.changelog,
       device,
     });
   });
@@ -57,6 +60,26 @@ program
     await commitCommand({ dryRun: true, all: options.all, device });
   });
 
+program
+  .command('models')
+  .description('List supported AI models')
+  .action(() => {
+    const models = listSupportedModels();
+
+    console.log(chalk.cyan('\nSupported Models:\n'));
+
+    for (const model of models) {
+      const recommended = model.recommended ? chalk.green(' (recommended)') : '';
+      console.log(chalk.bold(`  ${model.key}`) + recommended);
+      console.log(chalk.dim(`    ${model.name} - ${model.description}`));
+      console.log(chalk.dim(`    Size: ${model.size}`));
+      console.log(chalk.dim(`    ID: ${model.id}`));
+      console.log('');
+    }
+
+    console.log(chalk.dim('Use with: gitmit config set model <key>'));
+  });
+
 // Handle errors gracefully
 program.exitOverride((err) => {
   if (err.code === 'commander.helpDisplayed') {
@@ -73,7 +96,7 @@ async function main(): Promise<void> {
   } catch (error) {
     if (error instanceof Error && error.message.includes('ExitPromptError')) {
       // User cancelled with Ctrl+C
-      console.log(chalk.yellow('\nOperación cancelada.'));
+      console.log(chalk.yellow('\nOperation cancelled.'));
       process.exit(0);
     }
     throw error;
@@ -81,6 +104,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-  console.error(chalk.red('Error fatal:'), error);
+  console.error(chalk.red('Fatal error:'), error);
   process.exit(1);
 });

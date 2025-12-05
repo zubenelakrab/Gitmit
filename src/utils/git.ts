@@ -77,7 +77,7 @@ export class GitService {
     const status = await this.git.status();
 
     if (status.staged.length === 0) {
-      throw new Error('No hay archivos en staging. Usa "git add" primero.');
+      throw new Error('No staged files. Use "git add" first.');
     }
 
     // Get detailed diff for staged files

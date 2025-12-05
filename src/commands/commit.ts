@@ -2,6 +2,7 @@ import chalk from 'chalk';
 import { confirm, editor, select, checkbox } from '@inquirer/prompts';
 import { GitService, UnstagedChanges } from '../utils/git.js';
 import { StarCoderService, CommitMessage, StarCoderConfig } from '../lib/starcoder.js';
+import { ChangelogService } from '../lib/changelog.js';
 import { loadConfig } from './config.js';
 
 export interface CommitOptions {
@@ -10,6 +11,7 @@ export interface CommitOptions {
   dryRun?: boolean;
   device?: 'cpu' | 'gpu' | 'auto';
   all?: boolean;
+  changelog?: boolean | string;
 }
 
 export async function commitCommand(options: CommitOptions): Promise<void> {
@@ -25,7 +27,7 @@ export async function commitCommand(options: CommitOptions): Promise<void> {
 
   // Check if we're in a git repository
   if (!(await git.isGitRepo())) {
-    console.error(chalk.red('Error: No estás en un repositorio git.'));
+    console.error(chalk.red('Error: Not in a git repository.'));
     process.exit(1);
   }
 
@@ -39,42 +41,42 @@ export async function commitCommand(options: CommitOptions): Promise<void> {
       const totalUnstaged = unstaged.modified.length + unstaged.untracked.length + unstaged.deleted.length;
 
       if (totalUnstaged === 0) {
-        console.log(chalk.yellow('No hay cambios para hacer commit.'));
+        console.log(chalk.yellow('No changes to commit.'));
         return;
       }
 
       // Show unstaged changes
-      console.log(chalk.cyan('No hay archivos en staging. Cambios disponibles:\n'));
+      console.log(chalk.cyan('No staged files. Available changes:\n'));
       displayUnstagedChanges(unstaged);
 
       // If --all flag, stage everything
       if (options.all) {
-        console.log(chalk.blue('\nAgregando todos los archivos al staging...'));
+        console.log(chalk.blue('\nStaging all files...'));
         await git.stageAll();
       } else if (options.yes) {
         // Non-interactive mode without --all
-        console.error(chalk.red('\nError: No hay archivos en staging. Usa --all para agregar todos.'));
+        console.error(chalk.red('\nError: No staged files. Use --all to stage everything.'));
         process.exit(1);
       } else {
         // Interactive: ask what to stage
         const filesToStage = await promptFilesToStage(unstaged);
 
         if (filesToStage.length === 0) {
-          console.log(chalk.yellow('\nNo se seleccionaron archivos. Commit cancelado.'));
+          console.log(chalk.yellow('\nNo files selected. Commit cancelled.'));
           return;
         }
 
         await git.stageFiles(filesToStage);
-        console.log(chalk.green(`\n✓ ${filesToStage.length} archivo(s) agregados al staging.`));
+        console.log(chalk.green(`\n✓ ${filesToStage.length} file(s) staged.`));
       }
     }
 
     // Get staged changes
-    console.log(chalk.blue('\nAnalizando cambios en staging...'));
+    console.log(chalk.blue('\nAnalyzing staged changes...'));
     const changes = await git.getStagedChanges();
 
     // Display summary
-    console.log(chalk.cyan('\nArchivos en staging:'));
+    console.log(chalk.cyan('\nStaged files:'));
     for (const file of changes.staged) {
       const statusColor = getStatusColor(file.status);
       console.log(
@@ -84,7 +86,7 @@ export async function commitCommand(options: CommitOptions): Promise<void> {
       );
     }
     console.log(
-      chalk.dim(`\nTotal: ${changes.summary.filesChanged} archivos, `) +
+      chalk.dim(`\nTotal: ${changes.summary.filesChanged} files, `) +
       chalk.green(`+${changes.summary.totalAdditions}`) + ' ' +
       chalk.red(`-${changes.summary.totalDeletions}`)
     );
@@ -94,7 +96,7 @@ export async function commitCommand(options: CommitOptions): Promise<void> {
     let commitMessage = await starcoder.generateCommitMessage(changes);
 
     // Show generated message
-    console.log(chalk.cyan('\nMensaje de commit generado:'));
+    console.log(chalk.cyan('\nGenerated commit message:'));
     console.log(chalk.bold.yellow(`\n  ${commitMessage.title}`));
     if (commitMessage.description) {
       console.log(chalk.dim(`\n  ${commitMessage.description.split('\n').join('\n  ')}`));
@@ -103,7 +105,7 @@ export async function commitCommand(options: CommitOptions): Promise<void> {
 
     // Dry run mode
     if (options.dryRun) {
-      console.log(chalk.yellow('Modo dry-run: no se ejecutará el commit.'));
+      console.log(chalk.yellow('Dry-run mode: commit will not be executed.'));
       return;
     }
 
@@ -111,19 +113,34 @@ export async function commitCommand(options: CommitOptions): Promise<void> {
     const finalMessage = await handleUserInteraction(commitMessage, options, starcoder);
 
     if (!finalMessage) {
-      console.log(chalk.yellow('Commit cancelado.'));
+      console.log(chalk.yellow('Commit cancelled.'));
       return;
     }
 
     // Execute commit
     const commitHash = await git.commit(finalMessage.title, finalMessage.description);
-    console.log(chalk.green(`\n✓ Commit creado: ${commitHash}`));
+    console.log(chalk.green(`\n✓ Commit created: ${commitHash}`));
+
+    // Update changelog if requested
+    if (options.changelog) {
+      const changelogDir = typeof options.changelog === 'string' ? options.changelog : undefined;
+      const changelog = new ChangelogService({ outputDir: changelogDir });
+
+      changelog.addEntry({
+        date: new Date().toISOString().split('T')[0]!,
+        title: finalMessage.title,
+        description: finalMessage.description,
+        hash: commitHash,
+      });
+
+      console.log(chalk.green(`✓ Changelog updated: ${changelog.getOutputPath()}`));
+    }
 
   } catch (error) {
     if (error instanceof Error) {
       console.error(chalk.red(`\nError: ${error.message}`));
     } else {
-      console.error(chalk.red('\nError desconocido'));
+      console.error(chalk.red('\nUnknown error'));
     }
     process.exit(1);
   }
@@ -131,15 +148,15 @@ export async function commitCommand(options: CommitOptions): Promise<void> {
 
 function displayUnstagedChanges(unstaged: UnstagedChanges): void {
   if (unstaged.modified.length > 0) {
-    console.log(chalk.yellow('  Modificados:'));
+    console.log(chalk.yellow('  Modified:'));
     unstaged.modified.forEach(f => console.log(chalk.yellow(`    M  ${f}`)));
   }
   if (unstaged.untracked.length > 0) {
-    console.log(chalk.green('  Sin seguimiento:'));
+    console.log(chalk.green('  Untracked:'));
     unstaged.untracked.forEach(f => console.log(chalk.green(`    ?  ${f}`)));
   }
   if (unstaged.deleted.length > 0) {
-    console.log(chalk.red('  Eliminados:'));
+    console.log(chalk.red('  Deleted:'));
     unstaged.deleted.forEach(f => console.log(chalk.red(`    D  ${f}`)));
   }
 }
@@ -152,11 +169,11 @@ async function promptFilesToStage(unstaged: UnstagedChanges): Promise<string[]> 
   ];
 
   const action = await select({
-    message: '¿Qué deseas hacer?',
+    message: 'What would you like to do?',
     choices: [
-      { value: 'all', name: 'Agregar todos los archivos' },
-      { value: 'select', name: 'Seleccionar archivos' },
-      { value: 'cancel', name: 'Cancelar' },
+      { value: 'all', name: 'Stage all files' },
+      { value: 'select', name: 'Select files' },
+      { value: 'cancel', name: 'Cancel' },
     ],
   });
 
@@ -170,7 +187,7 @@ async function promptFilesToStage(unstaged: UnstagedChanges): Promise<string[]> 
 
   // Select specific files
   const selected = await checkbox({
-    message: 'Selecciona los archivos a agregar:',
+    message: 'Select files to stage:',
     choices: allFiles,
   });
 
@@ -194,12 +211,12 @@ async function handleUserInteraction(
 
   // Interactive mode
   const action = await select({
-    message: '¿Qué deseas hacer?',
+    message: 'What would you like to do?',
     choices: [
-      { value: 'confirm', name: 'Confirmar y hacer commit' },
-      { value: 'edit', name: 'Editar mensaje' },
-      { value: 'regenerate', name: 'Regenerar mensaje' },
-      { value: 'cancel', name: 'Cancelar' },
+      { value: 'confirm', name: 'Confirm and commit' },
+      { value: 'edit', name: 'Edit message' },
+      { value: 'regenerate', name: 'Regenerate message' },
+      { value: 'cancel', name: 'Cancel' },
     ],
   });
 
@@ -209,7 +226,7 @@ async function handleUserInteraction(
     case 'edit':
       return await editMessage(message);
     case 'regenerate':
-      console.log(chalk.blue('\nRegenerando mensaje...'));
+      console.log(chalk.blue('\nRegenerating message...'));
       const git = new GitService();
       const changes = await git.getStagedChanges();
       const newMessage = await starcoder.generateCommitMessage(changes);
@@ -227,7 +244,7 @@ async function editMessage(message: CommitMessage): Promise<CommitMessage | null
     : message.title;
 
   const edited = await editor({
-    message: 'Edita el mensaje de commit:',
+    message: 'Edit commit message:',
     default: fullMessage,
     postfix: '.md',
   });
@@ -241,7 +258,7 @@ async function editMessage(message: CommitMessage): Promise<CommitMessage | null
   const description = lines.slice(2).join('\n').trim();
 
   const shouldCommit = await confirm({
-    message: '¿Confirmar commit con el mensaje editado?',
+    message: 'Confirm commit with edited message?',
     default: true,
   });
 

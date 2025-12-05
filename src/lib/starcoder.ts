@@ -12,6 +12,72 @@ export interface CommitMessage {
   description: string;
 }
 
+// Curated list of supported models for code generation
+export const SUPPORTED_MODELS = {
+  'codegen-350m': {
+    id: 'Xenova/codegen-350M-mono',
+    name: 'CodeGen 350M',
+    description: 'Fast, lightweight model for code generation',
+    size: '~700MB',
+    recommended: true,
+  },
+  'codegen-2b': {
+    id: 'Xenova/codegen-2B-mono',
+    name: 'CodeGen 2B',
+    description: 'Larger model with better code understanding',
+    size: '~4GB',
+    recommended: false,
+  },
+  'starcoder-1b': {
+    id: 'Xenova/starcoderbase-1b',
+    name: 'StarCoder 1B',
+    description: 'StarCoder base model, good balance of speed and quality',
+    size: '~2GB',
+    recommended: false,
+  },
+  'tiny-starcoder': {
+    id: 'Xenova/tiny_starcoder_py',
+    name: 'Tiny StarCoder',
+    description: 'Very fast, Python-focused model',
+    size: '~300MB',
+    recommended: false,
+  },
+} as const;
+
+export type SupportedModelKey = keyof typeof SUPPORTED_MODELS;
+
+/**
+ * Get model ID from shorthand key or return as-is if full ID
+ */
+export function resolveModelId(modelKey: string): string {
+  if (modelKey in SUPPORTED_MODELS) {
+    return SUPPORTED_MODELS[modelKey as SupportedModelKey].id;
+  }
+  // Check if it's already a full model ID
+  for (const model of Object.values(SUPPORTED_MODELS)) {
+    if (model.id === modelKey) return modelKey;
+  }
+  // Return as-is (custom model)
+  return modelKey;
+}
+
+/**
+ * List all supported models
+ */
+export function listSupportedModels(): Array<{
+  key: string;
+  id: string;
+  name: string;
+  description: string;
+  size: string;
+  recommended: boolean;
+}> {
+  return Object.entries(SUPPORTED_MODELS).map(([key, model]) => ({
+    key,
+    ...model,
+  }));
+}
+
 export interface StarCoderConfig {
   model: string;
   device: 'cpu' | 'gpu' | 'auto';
@@ -20,7 +86,7 @@ export interface StarCoderConfig {
 }
 
 const DEFAULT_CONFIG: StarCoderConfig = {
-  model: 'Xenova/codegen-350M-mono',
+  model: SUPPORTED_MODELS['codegen-350m'].id,
   device: 'auto',
   maxTokens: 100,
   temperature: 0.3,
@@ -71,6 +137,10 @@ const CHANGE_PATTERNS = {
   testAdd: /^\+\s*(describe|it|test|expect)\s*\(/gm,
 };
 
+// Singleton for model caching across instances
+let cachedGenerator: any = null;
+let cachedModelName: string | null = null;
+
 export class StarCoderService {
   private config: StarCoderConfig;
   private generator: any = null;
@@ -80,6 +150,33 @@ export class StarCoderService {
   constructor(config: Partial<StarCoderConfig> = {}) {
     this.config = { ...DEFAULT_CONFIG, ...config };
     this.projectAnalyzer = new ProjectAnalyzer();
+
+    // Reuse cached model if same model is requested
+    if (cachedGenerator && cachedModelName === this.config.model) {
+      this.generator = cachedGenerator;
+      this.modelLoaded = true;
+    }
+  }
+
+  /**
+   * Preload model in background (can be called early)
+   */
+  static async preloadModel(modelName: string = DEFAULT_CONFIG.model): Promise<void> {
+    if (cachedGenerator && cachedModelName === modelName) {
+      return; // Already cached
+    }
+
+    const pipelineOptions: any = {};
+    cachedGenerator = await pipeline('text-generation', modelName, pipelineOptions);
+    cachedModelName = modelName;
+  }
+
+  /**
+   * Check if model is already cached
+   */
+  static isModelCached(modelName?: string): boolean {
+    if (!modelName) return cachedGenerator !== null;
+    return cachedGenerator !== null && cachedModelName === modelName;
   }
 
   private async loadModel(): Promise<void> {
@@ -87,24 +184,32 @@ export class StarCoderService {
       return;
     }
 
+    // Check if model is already in global cache
+    if (cachedGenerator && cachedModelName === this.config.model) {
+      this.generator = cachedGenerator;
+      this.modelLoaded = true;
+      console.log('🤖 Using cached model');
+      return;
+    }
+
     const spinner = ora({
-      text: `Cargando modelo ${this.config.model}...`,
+      text: `Loading model ${this.config.model}...`,
       prefixText: '🤖',
       stream: process.stdout,
     }).start();
 
     try {
-      spinner.text = `Descargando/cargando modelo... (primera vez puede tardar)`;
+      spinner.text = `Downloading/loading model... (first time may take a while)`;
 
       const pipelineOptions: any = {
         progress_callback: (progress: any) => {
           if (progress.status === 'downloading') {
             const percent = progress.progress?.toFixed(1) || '0';
-            spinner.text = `Descargando ${progress.file}: ${percent}%`;
+            spinner.text = `Downloading ${progress.file}: ${percent}%`;
           } else if (progress.status === 'loading') {
-            spinner.text = `Cargando modelo en memoria...`;
+            spinner.text = `Loading model into memory...`;
           } else if (progress.status === 'ready') {
-            spinner.text = `Modelo listo`;
+            spinner.text = `Model ready`;
           }
         },
       };
@@ -115,10 +220,14 @@ export class StarCoderService {
 
       this.generator = await pipeline('text-generation', this.config.model, pipelineOptions);
 
+      // Cache the model globally
+      cachedGenerator = this.generator;
+      cachedModelName = this.config.model;
+
       this.modelLoaded = true;
-      spinner.succeed(`Modelo cargado`);
+      spinner.succeed(`Model loaded`);
     } catch (error) {
-      spinner.fail('Error al cargar el modelo');
+      spinner.fail('Error loading model');
       throw error;
     }
   }
@@ -127,11 +236,11 @@ export class StarCoderService {
     await this.loadModel();
 
     if (!this.generator) {
-      throw new Error('El modelo no se cargó correctamente');
+      throw new Error('Model failed to load');
     }
 
     const spinner = ora({
-      text: 'Analizando cambios...',
+      text: 'Analyzing changes...',
       stream: process.stdout,
     }).start();
 
@@ -145,7 +254,7 @@ export class StarCoderService {
       // Analyze the diff to understand what changed
       const analysis = this.analyzeDiff(filteredChanges);
 
-      spinner.text = 'Generando mensaje de commit...';
+      spinner.text = 'Generating commit message...';
 
       // Generate title based on analysis
       const title = this.generateTitle(analysis, filteredChanges, projectInfo);
@@ -153,11 +262,11 @@ export class StarCoderService {
       // Generate detailed description
       const description = this.generateDescription(analysis, filteredChanges, projectInfo);
 
-      spinner.succeed('Mensaje generado');
+      spinner.succeed('Message generated');
 
       return { title, description };
     } catch (error) {
-      spinner.fail('Error al generar mensaje');
+      spinner.fail('Error generating message');
       throw error;
     }
   }
