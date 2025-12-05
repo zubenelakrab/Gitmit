@@ -108,9 +108,22 @@ export class ChangelogService {
   }
 
   /**
-   * Find position to insert new entry (after header, before existing entries)
+   * Find position to insert new entry (after header/separator, before existing entries)
    */
   private findInsertPosition(lines: string[]): number {
+    // Look for separator line (---) first
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!.trim();
+      if (line === '---') {
+        // Insert after separator and any blank lines
+        let j = i + 1;
+        while (j < lines.length && lines[j]!.trim() === '') {
+          j++;
+        }
+        return j;
+      }
+    }
+
     // Find the first "## " or "### " after the title
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]!;
@@ -121,6 +134,7 @@ export class ChangelogService {
         return i;
       }
     }
+
     // If no sections found, insert after blank lines following header
     for (let i = 0; i < lines.length; i++) {
       if (lines[i]!.startsWith('# ')) {
@@ -142,6 +156,8 @@ export class ChangelogService {
     return `# Changelog
 
 All notable changes to this project will be documented in this file.
+
+---
 
 `;
   }
